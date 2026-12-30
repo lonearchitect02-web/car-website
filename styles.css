@@ -132,7 +132,6 @@ button {
   display: block;
   transform: translateY(105%);
   transition: transform 0.9s var(--ease);
-  will-change: transform;
 }
 
 .is-revealed .line-inner {
@@ -189,15 +188,15 @@ button {
    ========================================================================== */
 .film-grain {
   position: fixed;
-  top: -32px;
-  left: -32px;
-  width: calc(100vw + 64px);
-  height: calc(100vh + 64px);
+  top: -16px;
+  left: -16px;
+  width: calc(100vw + 32px);
+  height: calc(100vh + 32px);
   pointer-events: none;
   z-index: 900;
   opacity: 0.036;
   background-repeat: repeat;
-  will-change: transform;
+  contain: strict;
 }
 
 /* ==========================================================================
@@ -552,8 +551,7 @@ button {
   right: clamp(20px, 4vw, 56px);
   top: clamp(76px, 11vh, 130px);
   opacity: 0;
-  transition: opacity 0.25s linear;
-  will-change: opacity;
+  pointer-events: none;
 }
 
 .hero-chapter.is-interactive {
@@ -716,7 +714,6 @@ button {
 .statement__word {
   display: inline-block;
   opacity: 0.15;
-  will-change: opacity;
 }
 
 /* ==========================================================================
@@ -747,8 +744,6 @@ button {
   left: var(--x);
   top: var(--y);
   opacity: 0;
-  transition: opacity 0.45s var(--ease);
-  will-change: opacity;
 }
 
 .callout__dot {
@@ -909,6 +904,7 @@ button {
   overflow: hidden;
   border-right: 1px solid var(--hairline);
   background-color: var(--asphalt);
+  contain: layout style;
   transition:
     flex-grow 0.7s var(--ease),
     opacity 0.8s var(--ease),
@@ -916,7 +912,6 @@ button {
   /* Scroll entrance state */
   opacity: 0;
   transform: translateY(40px);
-  will-change: flex-grow, opacity, transform;
 }
 
 .slide:last-child {

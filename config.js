@@ -11,8 +11,9 @@ window.NOCTIS_CONFIG = {
   // Smoothing & preloader tuning
   scrollytelling: {
     lerp: 0.15,              // Frame catch-up smoothing factor in rAF loop
-    preloadHeroFirst: 40,    // Hero frames decoded before revealing the page
-    loaderConcurrency: 6,    // Parallel image requests during background preload
+    preloadHeroFirst: 24,    // Initial hero frames decoded before revealing page (plus sparse keyframes)
+    preloadStride: 2,        // Load every Nth frame across the timeline first for low-RAM responsiveness
+    loaderConcurrency: 3,    // Gentle parallel decode concurrency so scrolling never stalls
     cursorLerp: 0.18,        // Custom headlight cursor follow factor
     grainFps: 8,             // Film-grain random shift rate (frames per second)
     grainOpacity: 0.036,     // Fixed noise overlay opacity (3–4%)

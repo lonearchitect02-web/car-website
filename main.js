@@ -1,5 +1,5 @@
 /**
- * NOCTIS — Main Scrollytelling & Interaction Engine
+ * NOCTIS — Main Scrollytelling & Interaction Engine (Performance-Optimized)
  * Plain vanilla JavaScript, zero dependencies.
  */
 
@@ -12,7 +12,7 @@
   // ---------------------------------------------------------------------------
   // Utilities
   // ---------------------------------------------------------------------------
-  const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+  const clamp = (val, min, max) => (val < min ? min : val > max ? max : val);
   const lerp = (a, b, t) => a + (b - a) * t;
   const pad = (num, len) => String(num).padStart(len, '0');
 
@@ -32,23 +32,34 @@
   document.documentElement.style.setProperty('--hero-height', CONFIG.sections.heroHeight);
   document.documentElement.style.setProperty('--dismantle-height', CONFIG.sections.dismantleHeight);
 
+  // Track active scrolling so background grain/decodes yield during wheel flicks
+  let isActivelyScrolling = false;
+  let scrollIdleTimer = null;
+  function markScrolling() {
+    isActivelyScrolling = true;
+    if (scrollIdleTimer) window.clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = window.setTimeout(() => {
+      isActivelyScrolling = false;
+    }, 120);
+  }
+
   // ---------------------------------------------------------------------------
-  // Film Grain Overlay (single offscreen tile, shifted ~8 times/sec)
+  // Film Grain Overlay (compact 128x128 tile, paused during active scroll)
   // ---------------------------------------------------------------------------
   function initFilmGrain() {
     const el = document.getElementById('filmGrain');
     if (!el || prefersReducedMotion) return;
 
-    const size = 160;
+    const size = 128;
     const tile = document.createElement('canvas');
     tile.width = size;
     tile.height = size;
-    const ctx = tile.getContext('2d', { willReadFrequently: false });
+    const ctx = tile.getContext('2d');
     const imgData = ctx.createImageData(size, size);
     const data = imgData.data;
 
     for (let i = 0; i < data.length; i += 4) {
-      const v = Math.floor(Math.random() * 255);
+      const v = (Math.random() * 255) | 0;
       data[i] = v;
       data[i + 1] = v;
       data[i + 2] = v;
@@ -61,15 +72,15 @@
 
     const intervalMs = Math.round(1000 / CONFIG.scrollytelling.grainFps);
     window.setInterval(() => {
-      if (document.hidden) return;
-      const ox = Math.floor((Math.random() - 0.5) * 32);
-      const oy = Math.floor((Math.random() - 0.5) * 32);
+      if (document.hidden || isActivelyScrolling) return;
+      const ox = ((Math.random() - 0.5) * 24) | 0;
+      const oy = ((Math.random() - 0.5) * 24) | 0;
       el.style.transform = `translate3d(${ox}px, ${oy}px, 0)`;
     }, intervalMs);
   }
 
   // ---------------------------------------------------------------------------
-  // Custom Cursor ("the headlight", desktop fine pointer only)
+  // Custom Cursor ("the headlight", desktop fine pointer only, sleeps when idle)
   // ---------------------------------------------------------------------------
   function initCursor() {
     const cursor = document.getElementById('cursor');
@@ -81,12 +92,14 @@
     let posX = -100;
     let posY = -100;
     let activated = false;
+    let rafRunning = false;
+    let lastLabel = '';
+    let lastIsBar = false;
     let downTimer = null;
 
     const getInteractiveLabel = (target) => {
       if (!target || !target.closest) return null;
 
-      // Lineup slide trigger checks open vs closed state dynamically
       const slideTrigger = target.closest('.slide__trigger');
       if (slideTrigger) {
         const slide = slideTrigger.closest('.slide');
@@ -102,6 +115,18 @@
       return null;
     };
 
+    const tickCursor = () => {
+      posX = lerp(posX, mouseX, CONFIG.scrollytelling.cursorLerp);
+      posY = lerp(posY, mouseY, CONFIG.scrollytelling.cursorLerp);
+      cursor.style.transform = `translate3d(${posX.toFixed(1)}px, ${posY.toFixed(1)}px, 0)`;
+
+      if (Math.abs(mouseX - posX) > 0.15 || Math.abs(mouseY - posY) > 0.15) {
+        window.requestAnimationFrame(tickCursor);
+      } else {
+        rafRunning = false;
+      }
+    };
+
     window.addEventListener('pointermove', (e) => {
       mouseX = e.clientX;
       mouseY = e.clientY;
@@ -113,12 +138,20 @@
       }
 
       const label = getInteractiveLabel(e.target);
-      if (label) {
-        cursor.classList.add('is-bar');
-        labelEl.textContent = label;
-      } else {
-        cursor.classList.remove('is-bar');
-        labelEl.textContent = '';
+      const isBar = Boolean(label);
+      if (isBar !== lastIsBar) {
+        lastIsBar = isBar;
+        cursor.classList.toggle('is-bar', isBar);
+      }
+      const nextLabel = label || '';
+      if (nextLabel !== lastLabel) {
+        lastLabel = nextLabel;
+        labelEl.textContent = nextLabel;
+      }
+
+      if (!rafRunning) {
+        rafRunning = true;
+        window.requestAnimationFrame(tickCursor);
       }
     }, { passive: true });
 
@@ -132,16 +165,6 @@
       cursor.classList.remove('is-active');
       activated = false;
     });
-
-    function tickCursor() {
-      if (activated) {
-        posX = lerp(posX, mouseX, CONFIG.scrollytelling.cursorLerp);
-        posY = lerp(posY, mouseY, CONFIG.scrollytelling.cursorLerp);
-        cursor.style.transform = `translate3d(${posX.toFixed(2)}px, ${posY.toFixed(2)}px, 0)`;
-      }
-      window.requestAnimationFrame(tickCursor);
-    }
-    window.requestAnimationFrame(tickCursor);
   }
 
   // ---------------------------------------------------------------------------
@@ -152,25 +175,20 @@
     if (!nav) return;
 
     let lastY = window.scrollY;
-    let ticking = false;
+    let hidden = false;
 
-    const update = () => {
-      const y = window.scrollY;
-      if (y < 48 || y < lastY) {
-        nav.classList.remove('is-hidden');
-      } else if (y > lastY + 4) {
+    return (y) => {
+      const shouldHide = y >= 48 && y > lastY + 4;
+      const shouldShow = y < 48 || y < lastY - 1;
+      if (shouldHide && !hidden) {
+        hidden = true;
         nav.classList.add('is-hidden');
+      } else if (shouldShow && hidden) {
+        hidden = false;
+        nav.classList.remove('is-hidden');
       }
       lastY = y;
-      ticking = false;
     };
-
-    window.addEventListener('scroll', () => {
-      if (!ticking) {
-        ticking = true;
-        window.requestAnimationFrame(update);
-      }
-    }, { passive: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -201,7 +219,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Sequence Loader & Canvas Renderer
+  // Sequence Loader & High-FPS Canvas Renderer
   // ---------------------------------------------------------------------------
   class SequencePlayer {
     constructor(canvas, sectionEl, progressFillEl, seqCfg) {
@@ -213,11 +231,18 @@
       this.count = seqCfg.count;
       this.mobile = isMobileViewport();
 
+      // Cap canvas pixel density to the frame's native width so 2x Retina displays
+      // don't waste 4-9x GPU fill-rate upscaling a 1280x720 or 960x540 video frame.
+      this.nativeMaxWidth = this.mobile ? 960 : 1280;
+
       this.images = new Array(this.count).fill(null);
       this.ready = new Uint8Array(this.count);
       this.loading = new Uint8Array(this.count);
 
-      this.progress = 0;
+      this.sectionTop = 0;
+      this.scrollable = 1;
+      this.progress = -1;
+      this.lastRenderedProgress = -1;
       this.targetFrame = 0;
       this.currentFrameFloat = 0;
       this.lastDrawnIndex = -1;
@@ -228,32 +253,41 @@
       this.resize();
     }
 
+    measure() {
+      const rect = this.sectionEl.getBoundingClientRect();
+      this.sectionTop = rect.top + window.scrollY;
+      this.scrollable = Math.max(1, this.sectionEl.offsetHeight - window.innerHeight);
+    }
+
     resize() {
       const rect = this.canvas.parentElement.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(1, Math.round(rect.width));
-      const h = Math.max(1, Math.round(rect.height));
+      const cssW = Math.max(1, Math.round(rect.width));
+      const cssH = Math.max(1, Math.round(rect.height));
 
-      if (w !== this.width || h !== this.height || this.canvas.width !== Math.round(w * dpr)) {
-        this.width = w;
-        this.height = h;
-        this.canvas.width = Math.round(w * dpr);
-        this.canvas.height = Math.round(h * dpr);
-        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      // Keep crisp resolution without exceeding the video frame's native width
+      const maxScale = Math.max(1, this.nativeMaxWidth / cssW);
+      const scale = Math.min(dpr, maxScale);
+      const bufW = Math.round(cssW * scale);
+      const bufH = Math.round(cssH * scale);
+
+      if (cssW !== this.width || cssH !== this.height || this.canvas.width !== bufW || this.canvas.height !== bufH) {
+        this.width = cssW;
+        this.height = cssH;
+        this.canvas.width = bufW;
+        this.canvas.height = bufH;
+        this.ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        this.ctx.imageSmoothingEnabled = true;
+        this.ctx.imageSmoothingQuality = 'low';
         this.needsRedraw = true;
       }
 
-      // Note: switching mobile/desktop frame sets only if breakpoint crosses
-      const nextMobile = isMobileViewport();
-      if (nextMobile !== this.mobile) {
-        this.mobile = nextMobile;
-      }
+      this.measure();
     }
 
     loadFrame(zeroIndex) {
       if (zeroIndex < 0 || zeroIndex >= this.count) return Promise.resolve();
-      if (this.ready[zeroIndex]) return Promise.resolve();
-      if (this.loading[zeroIndex]) return Promise.resolve();
+      if (this.ready[zeroIndex] || this.loading[zeroIndex]) return Promise.resolve();
 
       this.loading[zeroIndex] = 1;
       const img = new Image();
@@ -264,8 +298,9 @@
       return new Promise((resolve) => {
         const markReady = () => {
           this.ready[zeroIndex] = 1;
-          if (Math.abs(zeroIndex - Math.round(this.currentFrameFloat)) <= 1 || this.lastDrawnIndex === -1) {
+          if (this.lastDrawnIndex === -1 || Math.abs(zeroIndex - this.targetFrame) <= 2) {
             this.needsRedraw = true;
+            if (typeof window.__noctisWake === 'function') window.__noctisWake();
           }
           resolve();
         };
@@ -286,16 +321,29 @@
       });
     }
 
-    async preloadRange(start, end, concurrency, onProgress) {
-      const clampedStart = clamp(start, 0, this.count);
-      const clampedEnd = clamp(end, 0, this.count);
-      const total = Math.max(1, clampedEnd - clampedStart);
+    async preloadList(indices, concurrency, onProgress, yieldDuringScroll) {
+      const queue = indices.filter((i) => i >= 0 && i < this.count && !this.ready[i] && !this.loading[i]);
+      if (!queue.length) {
+        if (onProgress) onProgress(1, 1, 1);
+        return;
+      }
+      const total = queue.length;
       let completed = 0;
-      let cursor = clampedStart;
+      let ptr = 0;
+
+      const waitIdle = () =>
+        new Promise((resolve) => {
+          if (!yieldDuringScroll || !isActivelyScrolling) {
+            resolve();
+            return;
+          }
+          window.setTimeout(resolve, 45);
+        });
 
       const worker = async () => {
-        while (cursor < clampedEnd) {
-          const idx = cursor++;
+        while (ptr < total) {
+          if (yieldDuringScroll) await waitIdle();
+          const idx = queue[ptr++];
           await this.loadFrame(idx);
           completed++;
           if (onProgress) onProgress(completed / total, completed, total);
@@ -320,21 +368,32 @@
       return -1;
     }
 
-    computeProgress() {
-      const rect = this.sectionEl.getBoundingClientRect();
-      const scrollable = Math.max(1, this.sectionEl.offsetHeight - window.innerHeight);
-      this.progress = clamp(-rect.top / scrollable, 0, 1);
-      this.targetFrame = Math.round(this.progress * (this.count - 1));
-      if (this.progressFillEl) {
-        this.progressFillEl.style.transform = `scaleX(${this.progress.toFixed(4)})`;
+    updateTargetFromScroll(scrollY) {
+      const p = clamp((scrollY - this.sectionTop) / this.scrollable, 0, 1);
+      this.progress = p;
+      this.targetFrame = Math.round(p * (this.count - 1));
+
+      if (Math.abs(p - this.lastRenderedProgress) > 0.0004) {
+        this.lastRenderedProgress = p;
+        if (this.progressFillEl) {
+          this.progressFillEl.style.transform = `scaleX(${p.toFixed(4)})`;
+        }
       }
-      return this.progress;
+
+      // If the user scrubs to an unloaded frame, prioritize fetching it immediately
+      if (!this.ready[this.targetFrame] && !this.loading[this.targetFrame]) {
+        this.loadFrame(this.targetFrame);
+      }
+
+      return p;
     }
 
     step(lerpFactor) {
-      this.currentFrameFloat += (this.targetFrame - this.currentFrameFloat) * lerpFactor;
-      if (Math.abs(this.targetFrame - this.currentFrameFloat) < 0.02) {
+      const diff = this.targetFrame - this.currentFrameFloat;
+      if (Math.abs(diff) < 0.025) {
         this.currentFrameFloat = this.targetFrame;
+      } else {
+        this.currentFrameFloat += diff * lerpFactor;
       }
 
       const desired = Math.round(this.currentFrameFloat);
@@ -346,6 +405,8 @@
           this.needsRedraw = false;
         }
       }
+
+      return Math.abs(this.targetFrame - this.currentFrameFloat) >= 0.025 || this.needsRedraw;
     }
 
     drawImage(img) {
@@ -354,17 +415,14 @@
       const ch = this.height;
       const ctx = this.ctx;
 
-      // Always clear with solid asphalt so portrait letterbox blends seamlessly
-      ctx.fillStyle = '#07080A';
-      ctx.fillRect(0, 0, cw, ch);
-
       const imgRatio = img.naturalWidth / img.naturalHeight;
       const canvasRatio = cw / ch;
       const isPortrait = ch > cw;
 
       let dw, dh, dx, dy;
       if (isPortrait) {
-        // Contain-fit on portrait so the car is never cropped
+        ctx.fillStyle = '#07080A';
+        ctx.fillRect(0, 0, cw, ch);
         if (imgRatio > canvasRatio) {
           dw = cw;
           dh = cw / imgRatio;
@@ -373,7 +431,7 @@
           dw = ch * imgRatio;
         }
       } else {
-        // Cover-fit on landscape
+        // Cover-fit fills entire canvas, no clear Rect needed
         if (imgRatio > canvasRatio) {
           dh = ch;
           dw = ch * imgRatio;
@@ -467,32 +525,41 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Statement Section: Word-by-word Scroll Opacity (15% → 100%)
+  // Statement Section: Word-by-word Scroll Opacity (cached geometry + values)
   // ---------------------------------------------------------------------------
   function initStatement() {
     const section = document.getElementById('statement');
     const heading = document.getElementById('statementText');
-    if (!section || !heading) return () => {};
+    if (!section || !heading) return { measure: () => {}, update: () => {} };
 
     const words = heading.textContent.trim().split(/\s+/);
     heading.innerHTML = words
       .map((w) => `<span class="statement__word">${w}</span>`)
       .join(' ');
     const wordEls = Array.from(heading.querySelectorAll('.statement__word'));
+    const lastOpacities = new Float32Array(wordEls.length).fill(-1);
 
     if (prefersReducedMotion) {
       wordEls.forEach((el) => { el.style.opacity = '1'; });
-      return () => {};
+      return { measure: () => {}, update: () => {} };
     }
 
-    return () => {
-      const rect = section.getBoundingClientRect();
-      const vh = window.innerHeight;
-      // Progress runs from entering lower 80% of viewport to reaching center-top
+    let sectionTop = 0;
+    let vh = window.innerHeight;
+    const measure = () => {
+      sectionTop = section.getBoundingClientRect().top + window.scrollY;
+      vh = window.innerHeight;
+    };
+    measure();
+
+    const update = (scrollY) => {
+      const topInView = sectionTop - scrollY;
+      // Quick skip when completely outside viewport
+      if (topInView > vh * 1.1 || topInView < -vh * 1.4) return;
+
       const start = vh * 0.85;
       const end = vh * 0.15;
-      const raw = (start - rect.top) / Math.max(1, start - end);
-      const p = clamp(raw, 0, 1);
+      const p = clamp((start - topInView) / Math.max(1, start - end), 0, 1);
 
       const n = wordEls.length;
       const span = 1 / n;
@@ -500,13 +567,19 @@
         const wStart = i * span * 0.78;
         const wEnd = wStart + span * 1.9;
         const t = clamp((p - wStart) / Math.max(0.01, wEnd - wStart), 0, 1);
-        wordEls[i].style.opacity = (0.15 + 0.85 * t).toFixed(3);
+        const op = Math.round((0.15 + 0.85 * t) * 100) / 100;
+        if (op !== lastOpacities[i]) {
+          lastOpacities[i] = op;
+          wordEls[i].style.opacity = String(op);
+        }
       }
     };
+
+    return { measure, update };
   }
 
   // ---------------------------------------------------------------------------
-  // Hero Chapter Transitions & Telemetry HUD
+  // Hero Chapter Transitions & Telemetry HUD (diff-cached DOM updates)
   // ---------------------------------------------------------------------------
   function createHeroOverlayController() {
     const chapterEls = Array.from(document.querySelectorAll('.hero-chapter'));
@@ -515,6 +588,13 @@
     const hudDistance = document.getElementById('hudDistance');
     const heroCanvas = document.getElementById('heroCanvas');
     const chapters = CONFIG.hero.chapters;
+
+    let lastSpeed = '';
+    let lastDist = '';
+    let lastChapter = '';
+    let lastFade = -1;
+    const lastOp = new Float32Array(chapterEls.length).fill(-1);
+    const lastVis = new Uint8Array(chapterEls.length);
 
     const computeChapterOpacity = (p, c) => {
       if (p < c.start || p > c.end) return 0;
@@ -526,47 +606,59 @@
     };
 
     return (p) => {
-      // Telemetry HUD
       if (hudSpeed) {
-        const speed = Math.round(clamp(p / 0.92, 0, 1) * CONFIG.hero.maxSpeedKmh);
-        hudSpeed.textContent = pad(speed, 3);
+        const speedStr = pad(Math.round(clamp(p / 0.92, 0, 1) * CONFIG.hero.maxSpeedKmh), 3);
+        if (speedStr !== lastSpeed) {
+          lastSpeed = speedStr;
+          hudSpeed.textContent = speedStr;
+        }
       }
       if (hudDistance) {
-        const dist = (clamp(p, 0, 1) * CONFIG.hero.maxDistanceKm).toFixed(1);
-        hudDistance.textContent = dist;
+        const distStr = (clamp(p, 0, 1) * CONFIG.hero.maxDistanceKm).toFixed(1);
+        if (distStr !== lastDist) {
+          lastDist = distStr;
+          hudDistance.textContent = distStr;
+        }
       }
 
-      // Active chapter indicator
       let activeCode = chapters[0].code;
       for (let i = 0; i < chapters.length; i++) {
         if (p >= chapters[i].start - 0.04) activeCode = chapters[i].code;
       }
-      if (hudChapter && hudChapter.textContent !== activeCode) {
+      if (hudChapter && activeCode !== lastChapter) {
+        lastChapter = activeCode;
         hudChapter.textContent = activeCode;
       }
 
-      // Chapter opacity + scroll-driven line mask reveal
-      chapterEls.forEach((el, idx) => {
+      for (let idx = 0; idx < chapterEls.length; idx++) {
         const cfg = chapters[idx];
-        if (!cfg) return;
-        const opacity = computeChapterOpacity(p, cfg);
-        el.style.opacity = opacity.toFixed(3);
-        const visible = opacity > 0.08;
-        el.classList.toggle('is-revealed', visible);
-        el.classList.toggle('is-interactive', visible && idx === 3);
-      });
+        if (!cfg) continue;
+        const op = Math.round(computeChapterOpacity(p, cfg) * 100) / 100;
+        if (op !== lastOp[idx]) {
+          lastOp[idx] = op;
+          chapterEls[idx].style.opacity = String(op);
+        }
+        const visible = op > 0.08 ? 1 : 0;
+        if (visible !== lastVis[idx]) {
+          lastVis[idx] = visible;
+          chapterEls[idx].classList.toggle('is-revealed', visible === 1);
+          if (idx === 3) chapterEls[idx].classList.toggle('is-interactive', visible === 1);
+        }
+      }
 
-      // Fade hero canvas to solid black over the last 5% of scroll
       if (heroCanvas) {
         const fadeStart = CONFIG.hero.fadeOutStart;
-        const fadeOp = p <= fadeStart ? 1 : 1 - clamp((p - fadeStart) / Math.max(0.001, 1 - fadeStart), 0, 1);
-        heroCanvas.style.opacity = fadeOp.toFixed(3);
+        const fadeOp = p <= fadeStart ? 1 : Math.round((1 - clamp((p - fadeStart) / Math.max(0.001, 1 - fadeStart), 0, 1)) * 100) / 100;
+        if (fadeOp !== lastFade) {
+          lastFade = fadeOp;
+          heroCanvas.style.opacity = String(fadeOp);
+        }
       }
     };
   }
 
   // ---------------------------------------------------------------------------
-  // Dismantle Title & Callout Controller
+  // Dismantle Title & Callout Controller (diff-cached DOM updates)
   // ---------------------------------------------------------------------------
   function createDismantleOverlayController(calloutEls) {
     const titleEl = document.getElementById('dismantleTitle');
@@ -575,18 +667,31 @@
     const count = calloutEls.length;
     const step = (end - start) / Math.max(1, count);
 
+    let titleRevealed = false;
+    const lastOp = new Float32Array(count).fill(-1);
+    const lastVis = new Uint8Array(count);
+
     return (p) => {
-      if (titleEl) {
-        titleEl.classList.toggle('is-revealed', p > 0.02);
+      const showTitle = p > 0.02;
+      if (titleEl && showTitle !== titleRevealed) {
+        titleRevealed = showTitle;
+        titleEl.classList.toggle('is-revealed', showTitle);
       }
 
-      calloutEls.forEach((el, i) => {
+      for (let i = 0; i < count; i++) {
         const cStart = start + i * step * 0.8;
         const cEnd = cStart + step * 0.9;
-        const t = clamp((p - cStart) / Math.max(0.001, cEnd - cStart), 0, 1);
-        el.style.opacity = t.toFixed(3);
-        el.classList.toggle('is-visible', t > 0.25);
-      });
+        const op = Math.round(clamp((p - cStart) / Math.max(0.001, cEnd - cStart), 0, 1) * 100) / 100;
+        if (op !== lastOp[i]) {
+          lastOp[i] = op;
+          calloutEls[i].style.opacity = String(op);
+        }
+        const vis = op > 0.25 ? 1 : 0;
+        if (vis !== lastVis[i]) {
+          lastVis[i] = vis;
+          calloutEls[i].classList.toggle('is-visible', vis === 1);
+        }
+      }
     };
   }
 
@@ -702,7 +807,6 @@
     const slides = Array.from(accordion.querySelectorAll('.slide'));
     const triggers = Array.from(accordion.querySelectorAll('.slide__trigger'));
 
-    // Ensure closed crop honors per-model object position
     const syncImgPositions = () => {
       slides.forEach((slide) => {
         const img = slide.querySelector('.slide__img');
@@ -726,9 +830,11 @@
 
         if (isOpen && triggerDriveIn && !prefersReducedMotion) {
           slide.classList.add('is-entering');
-          // Force reflow then release so the car drives in 6% from the left
-          void slide.offsetWidth;
-          slide.classList.remove('is-entering');
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(() => {
+              slide.classList.remove('is-entering');
+            });
+          });
         }
       });
 
@@ -739,7 +845,6 @@
       const id = slide.dataset.modelId;
       const trig = slide.querySelector('.slide__trigger');
 
-      // Debounced hover on desktop fine-pointer devices only
       if (hasFinePointer) {
         slide.addEventListener('pointerenter', () => {
           if (isMobileViewport()) return;
@@ -788,7 +893,6 @@
         });
       }
 
-      // Color swatches
       slide.querySelectorAll('.swatch').forEach((swatch) => {
         swatch.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -800,7 +904,6 @@
         });
       });
 
-      // Configure button
       const cfgBtn = slide.querySelector('.slide__configure');
       if (cfgBtn) {
         cfgBtn.addEventListener('click', (e) => {
@@ -810,7 +913,6 @@
       }
     });
 
-    // Footer model quick-jump links
     document.querySelectorAll('[data-model-jump]').forEach((link) => {
       link.addEventListener('click', () => {
         const targetId = link.getAttribute('data-model-jump');
@@ -818,7 +920,6 @@
       });
     });
 
-    // Scroll entrance reveal (40px rise + fade with 0.08s stagger)
     if (prefersReducedMotion || !('IntersectionObserver' in window)) {
       section.classList.add('is-in-view');
     } else {
@@ -827,7 +928,6 @@
           entries.forEach((entry) => {
             if (entry.isIntersecting) {
               section.classList.add('is-in-view');
-              // Clear entrance transition delay after arrival so hover feels snappy
               window.setTimeout(() => {
                 slides.forEach((s) => { s.style.transitionDelay = '0s'; });
               }, 1100);
@@ -875,23 +975,13 @@
       if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
     };
 
-    if (reserveTrigger) {
-      reserveTrigger.addEventListener('click', () => open('GT-E'));
-    }
-    if (closeBtn) {
-      closeBtn.addEventListener('click', close);
-    }
+    if (reserveTrigger) reserveTrigger.addEventListener('click', () => open('GT-E'));
+    if (closeBtn) closeBtn.addEventListener('click', close);
     if (modelSelect && titleEl) {
-      modelSelect.addEventListener('change', () => {
-        titleEl.textContent = modelSelect.value;
-      });
+      modelSelect.addEventListener('change', () => { titleEl.textContent = modelSelect.value; });
     }
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) close();
-    });
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !modal.hidden) close();
-    });
+    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) close(); });
 
     if (form) {
       form.addEventListener('submit', (e) => {
@@ -934,9 +1024,20 @@
           preloader.classList.add('is-done');
           document.body.classList.remove('is-loading');
           window.setTimeout(() => { preloader.remove(); }, 900);
-        }, 180);
+        }, 160);
       },
     };
+  }
+
+  // Helper: build stride-ordered index list (e.g. every 2nd frame first, then odd frames)
+  function buildProgressiveIndices(total, stride) {
+    const primary = [];
+    const secondary = [];
+    for (let i = 0; i < total; i++) {
+      if (i % stride === 0) primary.push(i);
+      else secondary.push(i);
+    }
+    return { primary, secondary };
   }
 
   // ---------------------------------------------------------------------------
@@ -945,15 +1046,14 @@
   function boot() {
     initFilmGrain();
     initCursor();
-    initNav();
+    const updateNav = initNav() || (() => {});
     initReveals();
 
     const openReserveModal = initModal();
     initLineup(openReserveModal);
-    const updateStatement = initStatement();
+    const statement = initStatement();
     const preloader = initPreloader();
 
-    // Reduced-motion mode: static key frames, no pinning, instant reveal
     if (prefersReducedMotion) {
       buildReducedFrames();
       buildCallouts();
@@ -976,51 +1076,104 @@
     const updateHeroOverlay = createHeroOverlayController();
     const updateDismantleOverlay = createDismantleOverlayController(calloutEls);
 
-    // Resize handling
+    // Demand-driven rAF loop: sleeps completely when scroll & inertia are settled!
+    let rafActive = false;
+    let lastScrollY = window.scrollY;
+
+    const frameLoop = () => {
+      const y = window.scrollY;
+      updateNav(y);
+
+      const hp = heroPlayer.updateTargetFromScroll(y);
+      const heroMoving = heroPlayer.step(CONFIG.scrollytelling.lerp);
+      updateHeroOverlay(hp);
+
+      const dp = disPlayer.updateTargetFromScroll(y);
+      const disMoving = disPlayer.step(CONFIG.scrollytelling.lerp);
+      updateDismantleOverlay(dp);
+
+      statement.update(y);
+
+      if (heroMoving || disMoving || y !== lastScrollY) {
+        lastScrollY = y;
+        window.requestAnimationFrame(frameLoop);
+      } else {
+        rafActive = false;
+      }
+    };
+
+    const wakeLoop = () => {
+      if (!rafActive) {
+        rafActive = true;
+        window.requestAnimationFrame(frameLoop);
+      }
+    };
+    window.__noctisWake = wakeLoop;
+
+    window.addEventListener('scroll', () => {
+      markScrolling();
+      wakeLoop();
+    }, { passive: true });
+
     let resizeTimer = null;
     window.addEventListener('resize', () => {
       if (resizeTimer) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         heroPlayer.resize();
         disPlayer.resize();
+        statement.measure();
+        wakeLoop();
       }, 120);
     }, { passive: true });
 
-    // Single requestAnimationFrame loop driving both canvases & scroll overlays
-    function renderLoop() {
-      const hp = heroPlayer.computeProgress();
-      heroPlayer.step(CONFIG.scrollytelling.lerp);
-      updateHeroOverlay(hp);
-
-      const dp = disPlayer.computeProgress();
-      disPlayer.step(CONFIG.scrollytelling.lerp);
-      updateDismantleOverlay(dp);
-
-      updateStatement();
-
-      window.requestAnimationFrame(renderLoop);
+    // Re-measure once fonts settle
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        heroPlayer.measure();
+        disPlayer.measure();
+        statement.measure();
+        wakeLoop();
+      });
     }
-    window.requestAnimationFrame(renderLoop);
 
-    // Staged frame preloading:
-    // 1. Load hero frames 1–40 first, then reveal page.
-    // 2. Continue loading remaining hero frames, then dismantle frames, in order.
-    const initialCount = Math.min(CONFIG.scrollytelling.preloadHeroFirst, heroPlayer.count);
-    const concurrency = CONFIG.scrollytelling.loaderConcurrency;
+    wakeLoop();
 
-    heroPlayer
-      .preloadRange(0, initialCount, concurrency, (fraction) => {
+    // Progressive staged preloading (fast reveal, low decode contention):
+    // 1. Initial batch: hero frames 0..preloadHeroFirst + sparse keyframes across whole hero + dismantle[0]
+    // 2. Yielding background pass A: every Nth frame (stride) across hero, then dismantle
+    // 3. Yielding background pass B: fill in-between frames cleanly when idle
+    const firstCount = Math.min(CONFIG.scrollytelling.preloadHeroFirst, heroPlayer.count);
+    const stride = Math.max(1, CONFIG.scrollytelling.preloadStride || 2);
+    const concurrency = CONFIG.scrollytelling.loaderConcurrency || 3;
+
+    const initialHeroSet = new Set();
+    for (let i = 0; i < firstCount; i++) initialHeroSet.add(i);
+    for (let i = 0; i < heroPlayer.count; i += 16) initialHeroSet.add(i);
+    initialHeroSet.add(heroPlayer.count - 1);
+
+    const initialList = Array.from(initialHeroSet);
+    const heroBatches = buildProgressiveIndices(heroPlayer.count, stride);
+    const disBatches = buildProgressiveIndices(disPlayer.count, stride);
+
+    Promise.all([
+      disPlayer.loadFrame(0),
+      heroPlayer.preloadList(initialList, Math.max(4, concurrency), (fraction) => {
         preloader.setProgress(fraction);
-      })
+      }, false),
+    ])
       .then(() => {
-        // Guarantee first frame renders immediately upon reveal
         heroPlayer.needsRedraw = true;
+        disPlayer.needsRedraw = true;
+        wakeLoop();
         preloader.finish();
 
-        // Background queue: rest of hero, then dismantle
+        // Pass A: even/stride frames first (full smoothness across entire scroll range fast)
         return heroPlayer
-          .preloadRange(initialCount, heroPlayer.count, concurrency)
-          .then(() => disPlayer.preloadRange(0, disPlayer.count, concurrency));
+          .preloadList(heroBatches.primary, concurrency, null, true)
+          .then(() => disPlayer.preloadList(disBatches.primary, concurrency, null, true))
+          // Pass B: fill odd frames gently while idle
+          .then(() => heroPlayer.preloadList(heroBatches.secondary, 2, null, true))
+          .then(() => disPlayer.preloadList(disBatches.secondary, 2, null, true));
       })
       .catch(() => {
         preloader.finish();
