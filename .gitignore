@@ -1,0 +1,14 @@
+# Raw source frame archives and videos (WebP outputs live in assets/frames/)
+*.zip
+*.mp4
+
+# Source reference images and working files
+*.png
+main.py
+NOCTIS Prompts & Directives.md
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
